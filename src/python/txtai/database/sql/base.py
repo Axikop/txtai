@@ -136,13 +136,12 @@ class SQL:
         tokens, _ = self.tokenize(text)
         return self.expression(tokens)
 
-    def tokenize(self, query, whitespace=False):
+    def tokenize(self, query):
         """
         Tokenizes SQL query into tokens.
 
         Args:
             query: input query
-            whitespace: if True, whitespace is kept as tokens and joining the tokens returns the input query, defaults to False
 
         Returns:
             (tokenized query, token positions)
@@ -164,7 +163,6 @@ class SQL:
         tokens.wordchars = tokens.wordchars.translate(str.maketrans("", "", "-*/")) + ":@#"
         tokens.wordchars += "".join({char for char in query if not char.isascii() and not char.isspace()})
         tokens.commenters = ""
-        tokens.whitespace = "" if whitespace else tokens.whitespace
         tokens = list(tokens)
 
         # Restore escaped quotes

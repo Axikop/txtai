@@ -12,7 +12,7 @@ try:
 except ImportError:
     GRANDCYPHER = False
 
-from ..database.sql import SQL, Token
+from ..database.sql import SQL
 
 # Logging configuration
 logger = logging.getLogger(__name__)
@@ -22,6 +22,9 @@ class Query:
     """
     Runs openCypher graph queries using the GrandCypher library. This class also supports search functions.
     """
+
+    # Similar token
+    SIMILAR = "__SIMILAR__"
 
     # Query pattern
     QUERY = re.compile(r"\s*match\s+.+\breturn\s+", re.DOTALL | re.IGNORECASE)
@@ -88,29 +91,46 @@ class Query:
             parsed query as a dictionary
         """
 
-        # Parse query clauses with the SQL parser. Quoted text is a single token, so keywords within quotes are not read as clauses.
-        sql = SQL()
-        clauses = sql(f"SELECT id FROM txtai {query}")
+        # Parameters
+        where, limit, offset, nodes, similar = None, None, None, [], []
 
-        # Replace similar clauses with placeholders using the SQL package. Keep whitespace so that the rest of the query is unchanged.
-        tokens, _ = sql.tokenize(query, whitespace=True)
-        iterator, similar = enumerate(tokens), []
-        for x, _ in iterator:
-            if Token.issimilar(tokens, x, similar):
-                sql.expression.similar(iterator, tokens, x, similar)
+        # Parse where clause
+        match = re.search(r"where(.+)return", query, flags=re.DOTALL | re.IGNORECASE)
+        if match:
+            where = match.group(1).strip()
 
-        # SKIP isn't a SQL clause, the SQL parser leaves it at the end of the ORDER BY clause
-        orderby, _, skip = (clauses["orderby"] or "").lower().partition(" skip ")
+        # Parse similar clauses with the SQL parser. Replace these first, keywords within the quoted text aren't clauses.
+        for x, match in enumerate(re.finditer(r"""similar\(((?:"[^"]*"|'[^']*'|[^)'"])+)\)""", query, flags=re.DOTALL | re.IGNORECASE)):
+            # Replace similar clause with placeholder
+            query = query.replace(match.group(0), f"{Query.SIMILAR}{x}")
+
+            # Parse similar clause parameters
+            params = SQL()(f"SELECT id FROM txtai WHERE {match.group(0)}")["similar"][0]
+
+            nodes.append(params[0])
+            similar.append(params[1:])
+
+        # Parse limit clause
+        match = re.search(r"limit\s+(\d+)", query, flags=re.DOTALL | re.IGNORECASE)
+        if match:
+            limit = match.group(1)
+
+        # Parse skip clause when results are ordered first by score desc. Graph results with no ORDER BY do not follow score order.
+        # Most queries have no SKIP, so check for the keyword before the regex.
+        if "skip" in query.lower():
+            match = re.search(r"skip\s+(\d+)", query, flags=re.DOTALL | re.IGNORECASE)
+            if match and re.search(r"order\s+by\s+\w+\.score\s+desc", query, flags=re.DOTALL | re.IGNORECASE):
+                offset = match.group(1)
 
         # Return parsed query
         return {
-            "query": "".join(token for token in tokens if token),
-            "where": clauses["where"],
-            "limit": clauses["limit"],
-            "offset": skip,
-            "scoreorder": orderby.split(",")[0].endswith(".score desc"),
-            "nodes": [params[0] for params in similar],
-            "similar": [params[1:] for params in similar],
+            "query": query,
+            "where": where,
+            "limit": limit,
+            "offset": offset,
+            "scoreorder": offset is not None,
+            "nodes": nodes,
+            "similar": similar,
         }
 
     def build(self, parse):
@@ -139,7 +159,7 @@ class Query:
 
                 # Replace placeholder with search results, matching the whole placeholder so that
                 # __SIMILAR__1 doesn't match the start of __SIMILAR__10
-                query = re.sub(rf"{Token.SIMILAR_TOKEN}{x}(?!\d)", clause, query)
+                query = re.sub(rf"{Query.SIMILAR}{x}(?!\d)", clause, query)
 
                 # Add uids and scores
                 for uid, score in result:
